@@ -1,0 +1,115 @@
+diff --git a/app/build.gradle.kts b/app/build.gradle.kts
+index 3a5f74a..42eae19 100644
+--- a/app/build.gradle.kts
++++ b/app/build.gradle.kts
+@@ -142,10 +142,21 @@ android {
+             dimension = "env"
+             applicationId = "com.dev.bitchord"
+             resValue("string", "app_name", "BitChord Dev")
++            buildConfigField("boolean", "REMOTE_ONLY", "false")
+         }
+         create("prod") {
+             dimension = "env"
+             // Matches defaultConfig — this is the package already shipped/installed.
++            buildConfigField("boolean", "REMOTE_ONLY", "false")
++        }
++        // PC remote only: the full BitChord UI and search, but audio is always
++        // played by BitChord Desktop over Cross Control. Own package id, so it
++        // installs beside the original BitChord without touching it or its data.
++        create("remote") {
++            dimension = "env"
++            applicationId = "com.music.bitchordconnect"
++            resValue("string", "app_name", "BitChord Remote")
++            buildConfigField("boolean", "REMOTE_ONLY", "true")
+         }
+     }
+ 
+@@ -570,6 +581,8 @@ if (providers.gradleProperty("bitchord.bundleWear").orNull != "false" && findPro
+         val type = variant.buildType ?: return@onVariants
+         // The benchmark build has no watch counterpart.
+         if (type != "debug" && type != "release") return@onVariants
++        // The remote build is phone-only: there is no watch app for its package.
++        if (flavor == "remote") return@onVariants
+         val cap = variant.name.replaceFirstChar { it.uppercase() }
+         val bundle = tasks.register<BundleWearApk>("bundleWearApk$cap") {
+             dependsOn(":wearos:assemble$cap")
+diff --git a/app/src/main/java/com/music/bitchord/data/AppUpdateChecker.kt b/app/src/main/java/com/music/bitchord/data/AppUpdateChecker.kt
+index 389ee60..3d020be 100644
+--- a/app/src/main/java/com/music/bitchord/data/AppUpdateChecker.kt
++++ b/app/src/main/java/com/music/bitchord/data/AppUpdateChecker.kt
+@@ -77,6 +77,9 @@ object AppUpdateChecker {
+     private var downloadCancelled = false
+ 
+     suspend fun check() = withContext(Dispatchers.IO) {
++        // The remote build is a separate app with its own package; the release
++        // feed carries the full BitChord APK, which must never be offered here.
++        if (BuildConfig.REMOTE_ONLY) return@withContext
+         runCatching {
+             val request = Request.Builder().url(LATEST_RELEASE_URL).build()
+             val body = Http.client.newCall(request).execute().use { response ->
+diff --git a/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt b/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt
+index ae5529c..5bbfca8 100644
+--- a/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt
++++ b/app/src/main/java/com/music/bitchord/playback/PlaybackService.kt
+@@ -14,6 +14,7 @@ import android.widget.Toast
+ import android.os.Bundle
+ import android.os.Handler
+ import android.os.SystemClock
++import com.music.bitchord.BuildConfig
+ import com.music.bitchord.data.TelemetryProvenance
+ import kotlinx.coroutines.sync.Mutex
+ import kotlinx.coroutines.sync.withLock
+@@ -1113,6 +1114,18 @@ class PlaybackService : MediaLibraryService() {
+             // already sends a listener's play to the receiver. The phone goes
+             // quiet again and the receiver is asked instead.
+             if (playWhenReady) player?.let(speakers::onLocalStartedPlaying)
++            // Remote build: the phone never plays audio itself. If nothing
++            // forwards this to the PC, stop it and say why.
++            if (BuildConfig.REMOTE_ONLY && playWhenReady &&
++                !com.music.bitchord.playback.connect.DesktopConnectController.state.value.connected
++            ) {
++                player?.pause()
++                Toast.makeText(
++                    applicationContext,
++                    "Not connected to BitChord PC",
++                    Toast.LENGTH_SHORT,
++                ).show()
++            }
+             publishWidgetState(playing = playWhenReady)
+             // The only place the *reason* can be read. A party has to tell a
+             // pause the listener asked for from one another app imposed, and
+diff --git a/app/src/main/java/com/music/bitchord/playback/connect/DesktopConnectController.kt b/app/src/main/java/com/music/bitchord/playback/connect/DesktopConnectController.kt
+index cdc815c..638a378 100644
+--- a/app/src/main/java/com/music/bitchord/playback/connect/DesktopConnectController.kt
++++ b/app/src/main/java/com/music/bitchord/playback/connect/DesktopConnectController.kt
+@@ -8,6 +8,7 @@ import android.net.wifi.WifiManager
+ import android.os.Build
+ import android.util.Log
+ import com.music.bitchord.auth.EncryptedPrefs
++import com.music.bitchord.BuildConfig
+ import com.music.bitchord.data.connect.ConnectCrypto
+ import com.music.bitchord.data.connect.ConnectDiscoveryPacket
+ import com.music.bitchord.data.connect.ConnectFailureReason
+@@ -880,7 +881,7 @@ object DesktopConnectController {
+                             hs.session.close(CloseReason(CloseReason.Codes.NORMAL, "probed"))
+                         }
+                     }
+-                    if (isPlaying) withContext(Dispatchers.Main) {
++                    if (isPlaying || BuildConfig.REMOTE_ONLY) withContext(Dispatchers.Main) {
+                         if (playback?.canAutoAttach() == true && !_state.value.connected &&
+                             !_state.value.connecting && !CastController.state.value.casting && !WearBridge.watchOutput.value.active
+                         ) connect(saved.deviceId)
+diff --git a/app/src/remote/AndroidManifest.xml b/app/src/remote/AndroidManifest.xml
+new file mode 100644
+index 0000000..eef716c
+--- /dev/null
++++ b/app/src/remote/AndroidManifest.xml
+@@ -0,0 +1,8 @@
++<?xml version="1.0" encoding="utf-8"?>
++<manifest xmlns:android="http://schemas.android.com/apk/res/android"
++    xmlns:tools="http://schemas.android.com/tools">
++
++    <application
++        android:label="BitChord Remote"
++        tools:replace="android:label" />
++</manifest>
