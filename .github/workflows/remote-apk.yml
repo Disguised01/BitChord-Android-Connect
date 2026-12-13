@@ -1,0 +1,89 @@
+name: Build BitChord Remote APK
+
+# PC-remote-only build (package com.music.bitchordconnect). Installs beside the
+# normal BitChord and never touches it or its data.
+on:
+  workflow_dispatch:
+  push:
+    branches: [remote-only]
+
+permissions:
+  contents: write
+
+jobs:
+  build-remote:
+    name: Build BitChord Remote (release)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply remote patch
+        run: git apply --verbose bitchord-remote.patch
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - uses: gradle/actions/setup-gradle@v4
+
+      - name: Write local.properties
+        run: |
+          {
+            echo "LASTFM_API_KEY=${{ secrets.LASTFM_API_KEY }}"
+            echo "LASTFM_SECRET=${{ secrets.LASTFM_SECRET }}"
+            echo "LISTEN_TOGETHER_SERVER=${{ secrets.LISTEN_TOGETHER_SERVER }}"
+          } > local.properties
+
+      - name: Signing key
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -n "${KEYSTORE_BASE64:-}" ]; then
+            # Your own key from repo secrets, if you ever add one.
+            echo "$KEYSTORE_BASE64" | base64 -d > bitchord-release.jks
+            SP="$KEYSTORE_PASSWORD"; KA="$KEY_ALIAS"; KP="$KEY_PASSWORD"
+          else
+            # Fixed built-in key: every build has the same signature, so new
+            # builds install over the old one with no uninstall.
+            echo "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" | base64 -d > bitchord-release.jks
+            SP="bitchordconnect"; KA="connect"; KP="bitchordconnect"
+          fi
+          {
+            echo "storeFile=bitchord-release.jks"
+            echo "storePassword=$SP"
+            echo "keyAlias=$KA"
+            echo "keyPassword=$KP"
+          } > keystore.properties
+
+      - run: chmod +x gradlew
+
+      - name: Build remoteRelease APK
+        run: ./gradlew :app:assembleRemoteRelease -Pbitchord.bundleWear=false
+
+      - name: Collect APKs
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          ls -lh app/build/outputs/apk/remote/release/
+          cp app/build/outputs/apk/remote/release/*-universal-release.apk dist/BitChord-Remote.apk
+          cp app/build/outputs/apk/remote/release/*-arm64-v8a-release.apk dist/BitChord-Remote_arm64-v8a.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bitchord-remote
+          path: dist/*.apk
+
+      - name: Publish to a release (download on the phone)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release delete remote-latest --yes --cleanup-tag || true
+          gh release create remote-latest dist/*.apk --prerelease \
+            --title "BitChord Remote (latest build)" \
+            --notes "PC-remote-only build. Package com.music.bitchordconnect."
